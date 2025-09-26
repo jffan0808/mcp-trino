@@ -12,18 +12,20 @@ import (
 
 	_ "github.com/trinodb/trino-go-client/trino"
 	"github.com/tuannvm/mcp-trino/internal/config"
+	"github.com/tuannvm/mcp-trino/internal/oauth"
 )
 
 // Client is a wrapper around Trino client
 type Client struct {
-	db      *sql.DB
-	config  *config.TrinoConfig
-	timeout time.Duration
+	db            *sql.DB
+	config        *config.TrinoConfig
+	timeout       time.Duration
+	breaker_token string
 }
 
 // NewClient creates a new Trino client
 func NewClient(cfg *config.TrinoConfig) (*Client, error) {
-	dsn := fmt.Sprintf("%s://%s:%s@%s:%d?catalog=%s&schema=%s&SSL=%t&SSLInsecure=%t",
+	dsn := fmt.Sprintf("%s://%s:%s@%s:%d?catalog=%s&schema=%s&SSL=%t&SSLInsecure=%t&forwardAuthorizationHeader=%t",
 		cfg.Scheme,
 		url.QueryEscape(cfg.User),
 		url.QueryEscape(cfg.Password),
@@ -32,7 +34,8 @@ func NewClient(cfg *config.TrinoConfig) (*Client, error) {
 		url.QueryEscape(cfg.Catalog),
 		url.QueryEscape(cfg.Schema),
 		cfg.SSL,
-		cfg.SSLInsecure)
+		cfg.SSLInsecure,
+		cfg.ForwardAuthorizationHeader)
 
 	// The Trino driver registers itself with database/sql on import
 	// We can just use sql.Open directly with the trino driver
@@ -60,11 +63,13 @@ func NewClient(cfg *config.TrinoConfig) (*Client, error) {
 		sanitizedErr := sanitizeConnectionError(err, cfg.Password)
 		return nil, fmt.Errorf("failed to ping Trino: %w", sanitizedErr)
 	}
+	log.Println("INFO: Successfully Ping() to Trino")
 
 	return &Client{
-		db:      db,
-		config:  cfg,
-		timeout: cfg.QueryTimeout,
+		db:            db,
+		config:        cfg,
+		timeout:       cfg.QueryTimeout,
+		breaker_token: cfg.TestJwtToken,
 	}, nil
 }
 
@@ -85,7 +90,6 @@ func isReadOnlyQuery(query string) bool {
 
 	// Remove string literals and comments to avoid false positives
 	queryLower = sanitizeQueryForKeywordDetection(queryLower)
-
 
 	// First check for SQL injection attempts with multiple statements
 	if strings.Contains(queryLower, ";") {
@@ -153,7 +157,7 @@ func sanitizeQueryForKeywordDetection(query string) string {
 }
 
 // ExecuteQuery executes a SQL query and returns the results
-func (c *Client) ExecuteQuery(query string) ([]map[string]interface{}, error) {
+func (c *Client) ExecuteQuery(query_ctx context.Context, query string) ([]map[string]interface{}, error) {
 	// SQL injection protection: only allow read-only queries unless explicitly allowed in config
 	if !c.config.AllowWriteQueries && !isReadOnlyQuery(query) {
 		return nil, fmt.Errorf("security restriction: only SELECT, SHOW, DESCRIBE, and EXPLAIN queries are allowed. " +
@@ -164,7 +168,12 @@ func (c *Client) ExecuteQuery(query string) ([]map[string]interface{}, error) {
 	defer cancel()
 
 	// Execute the query
-	rows, err := c.db.QueryContext(ctx, query)
+	oauth_token, ok_auth := oauth.GetOAuthToken(query_ctx)
+	trino_user, ok_user := oauth.GetUserFromContext(query_ctx)
+	if !ok_auth || !ok_user {
+		return nil, fmt.Errorf("failed to retrieve OAuth token or Trino user from context")
+	}
+	rows, err := c.db.QueryContext(ctx, query, sql.Named("accessToken", oauth_token), sql.Named("X-Trino-User", trino_user.Email))
 	if err != nil {
 		return nil, fmt.Errorf("query execution failed: %w", err)
 	}
@@ -219,8 +228,8 @@ func (c *Client) ExecuteQuery(query string) ([]map[string]interface{}, error) {
 }
 
 // ListCatalogs returns a list of available catalogs
-func (c *Client) ListCatalogs() ([]string, error) {
-	results, err := c.ExecuteQuery("SHOW CATALOGS")
+func (c *Client) ListCatalogs(ctx context.Context) ([]string, error) {
+	results, err := c.ExecuteQuery(ctx, "SHOW CATALOGS")
 	if err != nil {
 		return nil, err
 	}
@@ -241,13 +250,13 @@ func (c *Client) ListCatalogs() ([]string, error) {
 }
 
 // ListSchemas returns a list of schemas in the specified catalog
-func (c *Client) ListSchemas(catalog string) ([]string, error) {
+func (c *Client) ListSchemas(ctx context.Context, catalog string) ([]string, error) {
 	if catalog == "" {
 		catalog = c.config.Catalog
 	}
 
 	query := fmt.Sprintf("SHOW SCHEMAS FROM %s", catalog)
-	results, err := c.ExecuteQuery(query)
+	results, err := c.ExecuteQuery(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +277,7 @@ func (c *Client) ListSchemas(catalog string) ([]string, error) {
 }
 
 // ListTables returns a list of tables in the specified catalog and schema
-func (c *Client) ListTables(catalog, schema string) ([]string, error) {
+func (c *Client) ListTables(ctx context.Context, catalog, schema string) ([]string, error) {
 	if catalog == "" {
 		catalog = c.config.Catalog
 	}
@@ -277,7 +286,7 @@ func (c *Client) ListTables(catalog, schema string) ([]string, error) {
 	}
 
 	query := fmt.Sprintf("SHOW TABLES FROM %s.%s", catalog, schema)
-	results, err := c.ExecuteQuery(query)
+	results, err := c.ExecuteQuery(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +307,7 @@ func (c *Client) ListTables(catalog, schema string) ([]string, error) {
 }
 
 // GetTableSchema returns the schema of a table
-func (c *Client) GetTableSchema(catalog, schema, table string) ([]map[string]interface{}, error) {
+func (c *Client) GetTableSchema(ctx context.Context, catalog, schema, table string) ([]map[string]interface{}, error) {
 	// Resolve catalog/schema/table parameters first
 	parts := strings.Split(table, ".")
 	if len(parts) == 3 {
@@ -332,11 +341,11 @@ func (c *Client) GetTableSchema(catalog, schema, table string) ([]map[string]int
 
 	// Build and execute query with resolved parameters
 	query := fmt.Sprintf("DESCRIBE %s.%s.%s", catalog, schema, table)
-	return c.ExecuteQuery(query)
+	return c.ExecuteQuery(ctx, query)
 }
 
 // ExplainQuery returns the query execution plan for a given SQL query
-func (c *Client) ExplainQuery(query string, format string) ([]map[string]interface{}, error) {
+func (c *Client) ExplainQuery(ctx context.Context, query string, format string) ([]map[string]interface{}, error) {
 	// Build EXPLAIN query with optional TYPE format (LOGICAL|DISTRIBUTED|VALIDATE|IO)
 	explainQuery := "EXPLAIN"
 	if f := strings.ToUpper(strings.TrimSpace(format)); f != "" {
@@ -349,7 +358,7 @@ func (c *Client) ExplainQuery(query string, format string) ([]map[string]interfa
 	}
 	explainQuery = fmt.Sprintf("%s %s", explainQuery, query)
 
-	return c.ExecuteQuery(explainQuery)
+	return c.ExecuteQuery(ctx, explainQuery)
 }
 
 // sanitizeConnectionError removes sensitive information from connection errors

@@ -9,6 +9,8 @@ FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
 WORKDIR /app
 
 # Install build dependencies in a separate layer for better caching
+
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN apk add --no-cache git
 
 # Copy go mod and sum files first (better layer caching)
@@ -28,9 +30,10 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     go build -ldflags="-w -s" -trimpath -o trino-mcp ./cmd/
 
 # Use a small image for the final container (explicit target platform)
-FROM --platform=$TARGETPLATFORM alpine:latest
+FROM --platform=$TARGETPLATFORM alpine:3.21.4
 
-RUN apk --no-cache add ca-certificates
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN apk update && apk --no-cache add ca-certificates
 
 WORKDIR /app
 
