@@ -17,10 +17,9 @@ import (
 
 // Client is a wrapper around Trino client
 type Client struct {
-	db            *sql.DB
-	config        *config.TrinoConfig
-	timeout       time.Duration
-	breaker_token string
+	db      *sql.DB
+	config  *config.TrinoConfig
+	timeout time.Duration
 }
 
 // NewClient creates a new Trino client
@@ -66,10 +65,9 @@ func NewClient(cfg *config.TrinoConfig) (*Client, error) {
 	log.Println("INFO: Successfully Ping() to Trino")
 
 	return &Client{
-		db:            db,
-		config:        cfg,
-		timeout:       cfg.QueryTimeout,
-		breaker_token: cfg.TestJwtToken,
+		db:      db,
+		config:  cfg,
+		timeout: cfg.QueryTimeout,
 	}, nil
 }
 
