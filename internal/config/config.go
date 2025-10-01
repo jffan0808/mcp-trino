@@ -25,9 +25,12 @@ type TrinoConfig struct {
 	QueryTimeout      time.Duration // Query execution timeout
 
 	// OAuth mode configuration
-	OAuthEnabled  bool   // Enable OAuth 2.1 authentication
-	OAuthProvider string // OAuth provider: "hmac", "okta", "google", "azure"
-	JWTSecret     string // JWT signing secret for HMAC provider
+	OAuthEnabled               bool   // Enable OAuth 2.1 authentication
+	OAuthProvider              string // OAuth provider: "hmac", "okta", "google", "azure"
+	JWTSecret                  string // JWT signing secret for HMAC provider
+	ForwardAuthorizationHeader bool   // Whether to forward the Authorization header
+	TestJwtToken               string // JWT token for testing (used in OAuth mode connection), only for debug purposes
+	TestUser                   string // User for testing connection, only for debug purposes
 
 	// OIDC provider configuration
 	OIDCIssuer       string // OIDC issuer URL
@@ -49,6 +52,9 @@ func NewTrinoConfig() (*TrinoConfig, error) {
 	sslInsecure, _ := strconv.ParseBool(getEnv("TRINO_SSL_INSECURE", "true"))
 	scheme := getEnv("TRINO_SCHEME", "https")
 	allowWriteQueries, _ := strconv.ParseBool(getEnv("TRINO_ALLOW_WRITE_QUERIES", "false"))
+	forwardAuthorizationHeader, _ := strconv.ParseBool(getEnv("TRINO_ForwardAuthorizationHeader", "false"))
+	tmpJwtToken := getEnv("TRINO_TEST_JWT_TOKEN", "")
+	tmpTestUser := getEnv("TRINO_TEST_USER", "trino")
 
 	// Smart OAuth detection: if OAUTH_PROVIDER is explicitly set, enable OAuth
 	oauthProvider := strings.ToLower(getEnv("OAUTH_PROVIDER", ""))
@@ -155,28 +161,31 @@ func NewTrinoConfig() (*TrinoConfig, error) {
 	logAllowlistConfiguration(allowedCatalogs, allowedSchemas, allowedTables)
 
 	return &TrinoConfig{
-		Host:              getEnv("TRINO_HOST", "localhost"),
-		Port:              port,
-		User:              getEnv("TRINO_USER", "trino"),
-		Password:          getEnv("TRINO_PASSWORD", ""),
-		Catalog:           getEnv("TRINO_CATALOG", "memory"),
-		Schema:            getEnv("TRINO_SCHEMA", "default"),
-		Scheme:            scheme,
-		SSL:               ssl,
-		SSLInsecure:       sslInsecure,
-		AllowWriteQueries: allowWriteQueries,
-		QueryTimeout:      queryTimeout,
-		OAuthEnabled:      oauthEnabled,
-		OAuthProvider:     oauthProvider,
-		JWTSecret:         jwtSecret,
-		OIDCIssuer:        oidcIssuer,
-		OIDCAudience:      oidcAudience,
-		OIDCClientID:      oidcClientID,
-		OIDCClientSecret:  oidcClientSecret,
-		OAuthRedirectURI:  oauthRedirectURI,
-		AllowedCatalogs:   allowedCatalogs,
-		AllowedSchemas:    allowedSchemas,
-		AllowedTables:     allowedTables,
+		Host:                       getEnv("TRINO_HOST", "localhost"),
+		Port:                       port,
+		User:                       getEnv("TRINO_USER", "trino"),
+		Password:                   getEnv("TRINO_PASSWORD", ""),
+		Catalog:                    getEnv("TRINO_CATALOG", "memory"),
+		Schema:                     getEnv("TRINO_SCHEMA", "default"),
+		Scheme:                     scheme,
+		SSL:                        ssl,
+		SSLInsecure:                sslInsecure,
+		AllowWriteQueries:          allowWriteQueries,
+		QueryTimeout:               queryTimeout,
+		ForwardAuthorizationHeader: forwardAuthorizationHeader,
+		TestJwtToken:               tmpJwtToken,
+		TestUser:                   tmpTestUser,
+		OAuthEnabled:               oauthEnabled,
+		OAuthProvider:              oauthProvider,
+		JWTSecret:                  jwtSecret,
+		OIDCIssuer:                 oidcIssuer,
+		OIDCAudience:               oidcAudience,
+		OIDCClientID:               oidcClientID,
+		OIDCClientSecret:           oidcClientSecret,
+		OAuthRedirectURI:           oauthRedirectURI,
+		AllowedCatalogs:            allowedCatalogs,
+		AllowedSchemas:             allowedSchemas,
+		AllowedTables:              allowedTables,
 	}, nil
 }
 

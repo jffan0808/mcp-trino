@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"strings"
@@ -40,13 +41,19 @@ func main() {
 		}
 	}()
 
-	// Test connection by listing catalogs
-	log.Println("Testing Trino connection...")
-	catalogs, err := trinoClient.ListCatalogs()
-	if err != nil {
-		log.Fatalf("Failed to connect to Trino: %v", err)
+	if trinoConfig.TestJwtToken != "" {
+
+		// Test connection by listing catalogs
+		log.Println("Testing Trino connection...")
+
+		ctx := context.WithValue(context.Background(), "oauth_token", trinoConfig.TestJwtToken)
+		ctx = context.WithValue(ctx, "user", trinoConfig.TestUser) // Replace with appropriate user info if needed
+		catalogs, err := trinoClient.ListCatalogs(ctx)
+		if err != nil {
+			log.Fatalf("Failed to connect to Trino: %v", err)
+		}
+		log.Printf("Connected to Trino server. Available catalogs: %s", strings.Join(catalogs, ", "))
 	}
-	log.Printf("Connected to Trino server. Available catalogs: %s", strings.Join(catalogs, ", "))
 
 	// Create MCP server
 	log.Println("Initializing MCP server...")
